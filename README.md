@@ -5,7 +5,7 @@ Merge Dependabot pull requests from the same repository into the default branch.
 ## GitHub App
 
 1. Install a private GitHub App owned by your organization on the repository. Grant read access to checks and pull requests. Grant write access to contents. Grant read access to Actions only if you list workflow filenames in `checks`.
-2. Set the Actions variable `DEPENDABOT_MERGE_APP_CLIENT_ID` to the App client ID.
+2. Set the Actions variable `DEPENDABOT_AUTOMERGE_APP_CLIENT_ID` to the App client ID.
 3. Add a [workload federation policy](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/creating-a-workload-federation-policy-for-a-github-app) for this workflow on the default branch. Allow every event listed under `on:`.
 
 If the repository requires reviews, grant bypass access to the App on the review ruleset only. Keep required CI checks in a separate ruleset.
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app-token
         with:
-          client-id: ${{ vars.DEPENDABOT_MERGE_APP_CLIENT_ID }}
+          client-id: ${{ vars.DEPENDABOT_AUTOMERGE_APP_CLIENT_ID }}
           permission-checks: read
           permission-pull-requests: read
           permission-contents: write
