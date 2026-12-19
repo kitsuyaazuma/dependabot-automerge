@@ -1,5 +1,9 @@
-name: Dependabot auto-merge
+name: Dependabot Verified Auto-Merge
 description: Merge Dependabot pull requests into the default branch after checks pass.
+
+branding:
+  icon: git-merge
+  color: purple
 
 inputs:
   token:
