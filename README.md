@@ -1,6 +1,8 @@
-# Dependabot auto-merge
+# Dependabot Verified Auto-Merge
 
 Merge Dependabot pull requests from the same repository into the default branch. Every commit must be a verified Dependabot commit.
+
+![Dependabot Verified Auto-Merge overview](docs/overview.svg)
 
 ## GitHub App
 
