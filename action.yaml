@@ -1,0 +1,46 @@
+name: Dependabot auto-merge
+description: Merge Dependabot pull requests into the default branch after checks pass.
+
+inputs:
+  token:
+    description: >-
+      GitHub token with read access to pull requests, write access to contents,
+      and read access to checks or Actions.
+    required: true
+  checks:
+    description: >-
+      Checks required before merge. Use all, required, none, or workflow filenames.
+      Separate values with spaces or newlines.
+    required: false
+    default: all
+  merge-method:
+    description: Merge method. Use merge, squash, or rebase.
+    required: false
+    default: squash
+  allowed-groups:
+    description: Dependabot groups to merge. Separate values with spaces or newlines.
+    required: false
+  allowed-update-types:
+    description: Update types to merge (major, minor, or patch). Separate values with spaces or newlines.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache: false
+
+    - name: Merge Dependabot pull requests
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        DEPENDABOT_AUTOMERGE_CHECKS: ${{ inputs.checks }}
+        DEPENDABOT_AUTOMERGE_MERGE_METHOD: ${{ inputs.merge-method }}
+        DEPENDABOT_AUTOMERGE_ALLOWED_GROUPS: ${{ inputs.allowed-groups }}
+        DEPENDABOT_AUTOMERGE_ALLOWED_UPDATE_TYPES: ${{ inputs.allowed-update-types }}
+        GH_TOKEN: ${{ inputs.token }}
+        GOWORK: "off"
+      run: go run ./cmd/dependabot-automerge

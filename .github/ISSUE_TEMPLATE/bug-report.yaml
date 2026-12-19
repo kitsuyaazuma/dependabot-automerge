@@ -1,0 +1,38 @@
+name: Bug report
+description: Report a bug.
+labels:
+  - bug
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: |
+        List steps to reproduce the bug.
+        Describe what you expected and what happened.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Enter the operating system and architecture.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Enter the action ref or commit SHA.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Workflow run
+      description: Add a link to the workflow run.
+  - type: textarea
+    id: details
+    attributes:
+      label: Configuration and logs
+      description: Remove credentials and private data.
