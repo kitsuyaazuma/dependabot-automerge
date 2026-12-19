@@ -1,0 +1,5 @@
+# Compatibility with actionlint 1.7.12 for GitHub's self-repository action syntax ($/).
+paths:
+  .github/workflows/dependabot-automerge.yaml:
+    ignore:
+      - ^specifying action "\$/" in invalid format
