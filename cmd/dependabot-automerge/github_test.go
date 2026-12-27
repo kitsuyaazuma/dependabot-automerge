@@ -115,6 +115,80 @@ func TestListPaginationAndQuerySafety(t *testing.T) {
 	})
 }
 
+func TestGitHubAPIDefaultBranch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		statusCode  int
+		body        string
+		wantBranch  string
+		wantErrPart string
+	}{
+		{
+			name:       "returns repository default branch",
+			statusCode: http.StatusOK,
+			body:       `{"default_branch":"main"}`,
+			wantBranch: "main",
+		},
+		{
+			name:        "missing default branch returns error",
+			statusCode:  http.StatusOK,
+			body:        `{}`,
+			wantErrPart: "missing repository default branch",
+		},
+		{
+			name:        "not found returns api error",
+			statusCode:  http.StatusNotFound,
+			body:        `{"message":"Not Found"}`,
+			wantErrPart: "http 404: Not Found",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/repos/example-org/repo" {
+						t.Errorf("unexpected path: %s", r.URL.Path)
+						http.NotFound(w, r)
+						return
+					}
+					w.WriteHeader(tt.statusCode)
+					_, _ = w.Write([]byte(tt.body))
+				}))
+				defer server.Close()
+
+				api := &githubAPI{
+					baseURL:    server.URL,
+					repository: "example-org/repo",
+					token:      "test-token",
+					http:       server.Client(),
+				}
+
+				got, err := api.defaultBranch(t.Context())
+				if tt.wantErrPart != "" {
+					if err == nil {
+						t.Fatalf("defaultBranch() error = nil, want substring %q", tt.wantErrPart)
+					}
+					if !strings.Contains(err.Error(), tt.wantErrPart) {
+						t.Errorf("defaultBranch() error = %q, want substring %q", err.Error(), tt.wantErrPart)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatalf("defaultBranch() unexpected error: %v", err)
+				}
+				if got != tt.wantBranch {
+					t.Errorf("defaultBranch() = %q, want %q", got, tt.wantBranch)
+				}
+			})
+		})
+	}
+}
+
 func TestGitHubAPICheckRunsPagination(t *testing.T) {
 	t.Parallel()
 

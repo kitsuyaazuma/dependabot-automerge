@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -46,9 +47,10 @@ var (
 )
 
 type config struct {
-	token      string
-	repository string
-	policy     mergePolicy
+	token                string
+	repositories         []string
+	resolveDefaultBranch bool
+	policy               mergePolicy
 }
 
 type mergePolicy struct {
@@ -105,6 +107,7 @@ type automerger struct {
 	api            *githubAPI
 	policy         mergePolicy
 	out            io.Writer
+	logPrefix      string
 	requiredChecks []requiredStatusCheck
 }
 
@@ -135,21 +138,57 @@ func runCLI(
 	ctx, cancel := context.WithTimeout(sigCtx, defaultRunTimeout)
 	defer cancel()
 
-	merger := automerger{
-		api: &githubAPI{
-			baseURL:    "https://api.github.com",
-			repository: cfg.repository,
-			token:      cfg.token,
-			http:       newHTTPClient(),
-		},
-		policy: cfg.policy,
-		out:    stdout,
-	}
-	if err := merger.run(ctx); err != nil {
+	if err := runRepositories(ctx, "https://api.github.com", newHTTPClient(), cfg, stdout); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return exitError
 	}
 	return exitSuccess
+}
+
+func runRepositories(
+	ctx context.Context,
+	baseURL string,
+	httpClient *http.Client,
+	cfg config,
+	out io.Writer,
+) error {
+	failures := []error{}
+	multiRepo := len(cfg.repositories) > 1
+	for _, repository := range cfg.repositories {
+		if err := ctx.Err(); err != nil {
+			failures = append(failures, err)
+			break
+		}
+		api := &githubAPI{
+			baseURL:    baseURL,
+			repository: repository,
+			token:      cfg.token,
+			http:       httpClient,
+		}
+		policy := cfg.policy
+		if cfg.resolveDefaultBranch {
+			defaultBranch, err := api.defaultBranch(ctx)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("repository %s: %w", repository, err))
+				continue
+			}
+			policy.baseBranch = defaultBranch
+		}
+		var prefix string
+		if multiRepo {
+			prefix = repository + " "
+		}
+		merger := automerger{
+			api:       api,
+			policy:    policy,
+			out:       out,
+			logPrefix: prefix,
+		}
+		if err := merger.run(ctx); err != nil {
+			failures = append(failures, fmt.Errorf("repository %s: %w", repository, err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func newHTTPClient() *http.Client {
@@ -177,14 +216,20 @@ func parseConfig(getenv func(string) string) (config, error) {
 		return config{}, errors.New("set GH_TOKEN to a github app installation token")
 	}
 
-	repository := getenv("GITHUB_REPOSITORY")
-	if !repositoryName.MatchString(repository) {
-		return config{}, fmt.Errorf("invalid GITHUB_REPOSITORY %q: expected owner/repository", repository)
+	repositories, resolveDefaultBranch, err := parseRepositories(
+		getenv("DEPENDABOT_AUTOMERGE_REPOSITORIES"),
+		getenv("GITHUB_REPOSITORY"),
+	)
+	if err != nil {
+		return config{}, err
 	}
 
-	baseBranch := getenv("GITHUB_REF_NAME")
-	if baseBranch == "" {
-		return config{}, errors.New("set GITHUB_REF_NAME to the target branch")
+	var baseBranch string
+	if !resolveDefaultBranch {
+		baseBranch = getenv("GITHUB_REF_NAME")
+		if baseBranch == "" {
+			return config{}, errors.New("set GITHUB_REF_NAME to the target branch")
+		}
 	}
 
 	mode, workflows, err := parseChecks(getenv("DEPENDABOT_AUTOMERGE_CHECKS"))
@@ -222,8 +267,9 @@ func parseConfig(getenv func(string) string) (config, error) {
 	}
 
 	return config{
-		token:      token,
-		repository: repository,
+		token:                token,
+		repositories:         repositories,
+		resolveDefaultBranch: resolveDefaultBranch,
 		policy: mergePolicy{
 			baseBranch:         baseBranch,
 			checkMode:          mode,
@@ -233,6 +279,38 @@ func parseConfig(getenv func(string) string) (config, error) {
 			allowedUpdateTypes: updateTypes,
 		},
 	}, nil
+}
+
+func parseRepositories(raw, fallback string) ([]string, bool, error) {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		if !isValidRepository(fallback) {
+			return nil, false, fmt.Errorf("invalid GITHUB_REPOSITORY %q: expected owner/repository", fallback)
+		}
+		return []string{fallback}, false, nil
+	}
+
+	repositories := make([]string, 0, len(fields))
+	for _, repository := range fields {
+		if !isValidRepository(repository) {
+			return nil, false, fmt.Errorf(
+				"invalid repository %q in DEPENDABOT_AUTOMERGE_REPOSITORIES: expected owner/repository",
+				repository,
+			)
+		}
+		if !slices.Contains(repositories, repository) {
+			repositories = append(repositories, repository)
+		}
+	}
+	return repositories, true, nil
+}
+
+func isValidRepository(repository string) bool {
+	if !repositoryName.MatchString(repository) {
+		return false
+	}
+	_, name, _ := strings.Cut(repository, "/")
+	return name != "." && name != ".."
 }
 
 func parseChecks(raw string) (checkMode, []string, error) {
@@ -319,7 +397,7 @@ func (a *automerger) process(ctx context.Context, number int) error {
 		return err
 	}
 	if waitingReason != "" {
-		_, err := fmt.Fprintf(a.out, "PR #%d: %s\n", number, waitingReason)
+		_, err := fmt.Fprintf(a.out, "%sPR #%d: %s\n", a.logPrefix, number, waitingReason)
 		return err
 	}
 
@@ -328,11 +406,11 @@ func (a *automerger) process(ctx context.Context, number int) error {
 		return err
 	}
 	if !onlyDependabotCommits(pr, commits) {
-		_, err := fmt.Fprintf(a.out, "PR #%d: the commits require manual review\n", number)
+		_, err := fmt.Fprintf(a.out, "%sPR #%d: the commits require manual review\n", a.logPrefix, number)
 		return err
 	}
 	if !eligibleUpdates(commits, a.policy) {
-		_, err := fmt.Fprintf(a.out, "PR #%d: dependency updates require manual review\n", number)
+		_, err := fmt.Fprintf(a.out, "%sPR #%d: dependency updates require manual review\n", a.logPrefix, number)
 		return err
 	}
 
@@ -343,7 +421,14 @@ func (a *automerger) process(ctx context.Context, number int) error {
 	if err := a.api.merge(ctx, candidate, a.policy.mergeMethod); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(a.out, "PR #%d: merged %s using %s\n", candidate.number, candidate.headSHA, a.policy.mergeMethod)
+	_, err = fmt.Fprintf(
+		a.out,
+		"%sPR #%d: merged %s using %s\n",
+		a.logPrefix,
+		candidate.number,
+		candidate.headSHA,
+		a.policy.mergeMethod,
+	)
 	return err
 }
 

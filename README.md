@@ -107,6 +107,57 @@ if: >-
 
 </details>
 
+<details>
+<summary>Multiple repositories from a central workflow</summary>
+
+Install the GitHub App on the central repository and each target repository. Set `DEPENDABOT_AUTOMERGE_APP_CLIENT_ID` and the workload federation policy (`schedule` and `workflow_dispatch`) on the central repository only. On each target repository that requires reviews, grant bypass access to the App on the review ruleset only.
+
+Use `checks: required` or `checks: all` when target repositories have different CI workflows. Put repositories with different `checks` modes in separate steps. For `actions/create-github-app-token`, pass `owner` and repository names (without the owner), or omit `repositories` for all installed repositories. Pass `owner/repository` values to this action.
+
+```yaml
+name: Dependabot auto-merge
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency: dependabot-automerge
+
+jobs:
+  merge:
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app-token
+        with:
+          client-id: ${{ vars.DEPENDABOT_AUTOMERGE_APP_CLIENT_ID }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            repo-a
+            repo-b
+          permission-checks: read
+          permission-pull-requests: read
+          permission-contents: write
+      - uses: kitsuyaazuma/dependabot-automerge@<commit-sha>
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          repositories: |
+            example-org/repo-a
+            example-org/repo-b
+          checks: required
+          allowed-update-types: minor patch
+```
+
+</details>
+
 ## Inputs
 
 Separate multi-value inputs with spaces or newlines.
@@ -116,6 +167,7 @@ Separate multi-value inputs with spaces or newlines.
 - `merge-method`: `merge`, `squash` (default), or `rebase`. The repository must allow the selected method.
 - `allowed-groups`: Dependabot groups to merge. Omit to allow grouped and ungrouped updates.
 - `allowed-update-types`: `major`, `minor`, or `patch`. Every update must match. The action skips pull requests without readable commit metadata.
+- `repositories`: Target repositories in `owner/repository` format. Omit to target the current repository. When set, the action reads each repository's default branch from the GitHub API.
 
 <details>
 <summary>Check modes and required token permissions</summary>

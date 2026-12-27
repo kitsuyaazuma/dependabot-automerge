@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -76,47 +78,87 @@ func TestParseConfig(t *testing.T) {
 	}
 
 	tests := []struct {
-		name          string
-		mutate        func(map[string]string)
-		wantErrPart   string
-		wantCheckMode checkMode
-		wantWorkflows []string
-		wantMethod    string
-		wantGroups    []string
-		wantTypes     []string
+		name              string
+		mutate            func(map[string]string)
+		wantErrPart       string
+		wantRepositories  []string
+		wantResolveBranch bool
+		wantCheckMode     checkMode
+		wantWorkflows     []string
+		wantMethod        string
+		wantGroups        []string
+		wantTypes         []string
 	}{
 		{
-			name:          "valid config defaults to all checks and squash",
-			wantCheckMode: checkModeAll,
-			wantMethod:    "squash",
-			wantTypes:     []string{"version-update:semver-minor", "version-update:semver-patch"},
+			name:             "valid config defaults to all checks and squash",
+			wantRepositories: []string{"example-org/caller-repo"},
+			wantCheckMode:    checkModeAll,
+			wantMethod:       "squash",
+			wantTypes:        []string{"version-update:semver-minor", "version-update:semver-patch"},
+		},
+		{
+			name: "single explicit repository does not require GITHUB_REPOSITORY or GITHUB_REF_NAME",
+			mutate: func(env map[string]string) {
+				delete(env, "GITHUB_REPOSITORY")
+				delete(env, "GITHUB_REF_NAME")
+				env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "example-org/target-repo"
+			},
+			wantRepositories:  []string{"example-org/target-repo"},
+			wantResolveBranch: true,
+			wantCheckMode:     checkModeAll,
+			wantMethod:        "squash",
+			wantTypes:         []string{"version-update:semver-minor", "version-update:semver-patch"},
+		},
+		{
+			name: "multiple repositories separated by spaces and newlines are deduplicated in order",
+			mutate: func(env map[string]string) {
+				env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "example-org/repo-a example-org/.github\nexample-org/repo-a\nexample-org/my_repo.v2"
+			},
+			wantRepositories:  []string{"example-org/repo-a", "example-org/.github", "example-org/my_repo.v2"},
+			wantResolveBranch: true,
+			wantCheckMode:     checkModeAll,
+			wantMethod:        "squash",
+			wantTypes:         []string{"version-update:semver-minor", "version-update:semver-patch"},
+		},
+		{
+			name: "whitespace-only repositories falls back to GITHUB_REPOSITORY",
+			mutate: func(env map[string]string) {
+				env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "  \n\t "
+			},
+			wantRepositories: []string{"example-org/caller-repo"},
+			wantCheckMode:    checkModeAll,
+			wantMethod:       "squash",
+			wantTypes:        []string{"version-update:semver-minor", "version-update:semver-patch"},
 		},
 		{
 			name: "explicit all checks mode",
 			mutate: func(env map[string]string) {
 				env["DEPENDABOT_AUTOMERGE_CHECKS"] = "all"
 			},
-			wantCheckMode: checkModeAll,
-			wantMethod:    "squash",
-			wantTypes:     []string{"version-update:semver-minor", "version-update:semver-patch"},
+			wantRepositories: []string{"example-org/caller-repo"},
+			wantCheckMode:    checkModeAll,
+			wantMethod:       "squash",
+			wantTypes:        []string{"version-update:semver-minor", "version-update:semver-patch"},
 		},
 		{
 			name: "required checks mode",
 			mutate: func(env map[string]string) {
 				env["DEPENDABOT_AUTOMERGE_CHECKS"] = "required"
 			},
-			wantCheckMode: checkModeRequired,
-			wantMethod:    "squash",
-			wantTypes:     []string{"version-update:semver-minor", "version-update:semver-patch"},
+			wantRepositories: []string{"example-org/caller-repo"},
+			wantCheckMode:    checkModeRequired,
+			wantMethod:       "squash",
+			wantTypes:        []string{"version-update:semver-minor", "version-update:semver-patch"},
 		},
 		{
 			name: "none checks mode",
 			mutate: func(env map[string]string) {
 				env["DEPENDABOT_AUTOMERGE_CHECKS"] = "none"
 			},
-			wantCheckMode: checkModeNone,
-			wantMethod:    "squash",
-			wantTypes:     []string{"version-update:semver-minor", "version-update:semver-patch"},
+			wantRepositories: []string{"example-org/caller-repo"},
+			wantCheckMode:    checkModeNone,
+			wantMethod:       "squash",
+			wantTypes:        []string{"version-update:semver-minor", "version-update:semver-patch"},
 		},
 		{
 			name: "workflow filenames with explicit merge method and groups",
@@ -126,10 +168,11 @@ func TestParseConfig(t *testing.T) {
 				env["DEPENDABOT_AUTOMERGE_ALLOWED_GROUPS"] = "gomod\nactions"
 				env["DEPENDABOT_AUTOMERGE_ALLOWED_UPDATE_TYPES"] = "major minor patch"
 			},
-			wantCheckMode: checkModeWorkflows,
-			wantWorkflows: []string{"ci.yaml", "pr.yml"},
-			wantMethod:    "rebase",
-			wantGroups:    []string{"gomod", "actions"},
+			wantRepositories: []string{"example-org/caller-repo"},
+			wantCheckMode:    checkModeWorkflows,
+			wantWorkflows:    []string{"ci.yaml", "pr.yml"},
+			wantMethod:       "rebase",
+			wantGroups:       []string{"gomod", "actions"},
 			wantTypes: []string{
 				"version-update:semver-major",
 				"version-update:semver-minor",
@@ -145,6 +188,55 @@ func TestParseConfig(t *testing.T) {
 			name:        "invalid repository format",
 			mutate:      func(env map[string]string) { env["GITHUB_REPOSITORY"] = "not-a-repo" },
 			wantErrPart: "GITHUB_REPOSITORY",
+		},
+		{
+			name:        "path traversal in GITHUB_REPOSITORY is rejected",
+			mutate:      func(env map[string]string) { env["GITHUB_REPOSITORY"] = "example-org/.." },
+			wantErrPart: "GITHUB_REPOSITORY",
+		},
+		{
+			name:        "invalid repository without slash in repositories input",
+			mutate:      func(env map[string]string) { env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "not-a-repo" },
+			wantErrPart: "DEPENDABOT_AUTOMERGE_REPOSITORIES",
+		},
+		{
+			name:        "invalid repository with missing owner in repositories input",
+			mutate:      func(env map[string]string) { env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "/repo" },
+			wantErrPart: "DEPENDABOT_AUTOMERGE_REPOSITORIES",
+		},
+		{
+			name:        "invalid repository with missing name in repositories input",
+			mutate:      func(env map[string]string) { env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "example-org/" },
+			wantErrPart: "DEPENDABOT_AUTOMERGE_REPOSITORIES",
+		},
+		{
+			name:        "invalid repository with extra slash in repositories input",
+			mutate:      func(env map[string]string) { env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "example-org/repo/extra" },
+			wantErrPart: "DEPENDABOT_AUTOMERGE_REPOSITORIES",
+		},
+		{
+			name:        "dot repository name in repositories input is rejected",
+			mutate:      func(env map[string]string) { env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "example-org/." },
+			wantErrPart: "DEPENDABOT_AUTOMERGE_REPOSITORIES",
+		},
+		{
+			name:        "path traversal repository name in repositories input is rejected",
+			mutate:      func(env map[string]string) { env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "example-org/.." },
+			wantErrPart: "DEPENDABOT_AUTOMERGE_REPOSITORIES",
+		},
+		{
+			name: "comma-separated repositories input is rejected",
+			mutate: func(env map[string]string) {
+				env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "example-org/repo-a,example-org/repo-b"
+			},
+			wantErrPart: "DEPENDABOT_AUTOMERGE_REPOSITORIES",
+		},
+		{
+			name: "invalid entry after valid entry in repositories input is rejected",
+			mutate: func(env map[string]string) {
+				env["DEPENDABOT_AUTOMERGE_REPOSITORIES"] = "example-org/repo-a invalid"
+			},
+			wantErrPart: "DEPENDABOT_AUTOMERGE_REPOSITORIES",
 		},
 		{
 			name:        "missing ref name",
@@ -204,6 +296,12 @@ func TestParseConfig(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("parseConfig() unexpected error: %v", err)
+			}
+			if !slices.Equal(cfg.repositories, tt.wantRepositories) {
+				t.Errorf("repositories = %v, want %v", cfg.repositories, tt.wantRepositories)
+			}
+			if cfg.resolveDefaultBranch != tt.wantResolveBranch {
+				t.Errorf("resolveDefaultBranch = %v, want %v", cfg.resolveDefaultBranch, tt.wantResolveBranch)
 			}
 			if cfg.policy.checkMode != tt.wantCheckMode {
 				t.Errorf("checkMode = %d, want %d", cfg.policy.checkMode, tt.wantCheckMode)
@@ -782,6 +880,262 @@ func TestAutomergerRunContinuesAfterFailure(t *testing.T) {
 		}
 		if !processedSecond.Load() {
 			t.Error("expected PR #2 to still be processed after PR #1 failed")
+		}
+	})
+}
+
+func TestRunRepositories(t *testing.T) {
+	t.Parallel()
+
+	const commitMessage = `build: bump example
+
+---
+updated-dependencies:
+- dependency-name: github.com/example/pkg
+  dependency-version: 1.0.1
+  update-type: version-update:semver-patch
+...
+`
+
+	type repoFixture struct {
+		defaultBranch string
+		requiredCheck string
+		prNumber      int
+		headSHA       string
+		statusCode    int
+	}
+
+	makeServer := func(t *testing.T, fixtures map[string]repoFixture, merged *[]string) *httptest.Server {
+		t.Helper()
+		return httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			trimmed, ok := strings.CutPrefix(r.URL.Path, "/repos/")
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			parts := strings.SplitN(trimmed, "/", 3)
+			if len(parts) < 2 {
+				http.NotFound(w, r)
+				return
+			}
+			repo := parts[0] + "/" + parts[1]
+			subpath := ""
+			if len(parts) == 3 {
+				subpath = "/" + parts[2]
+			}
+			fixture, exists := fixtures[repo]
+			if !exists {
+				http.NotFound(w, r)
+				return
+			}
+			if fixture.statusCode != 0 {
+				http.Error(w, `{"message":"not accessible"}`, fixture.statusCode)
+				return
+			}
+
+			pr := map[string]any{
+				"number": fixture.prNumber, "state": "open", "draft": false,
+				"user": map[string]any{"id": dependabotID},
+				"base": map[string]any{"ref": fixture.defaultBranch},
+				"head": map[string]any{
+					"ref": "dependabot/gomod/test", "sha": fixture.headSHA,
+					"repo": map[string]any{"full_name": repo},
+				},
+				"commits": 1,
+			}
+
+			switch {
+			case subpath == "":
+				_ = json.NewEncoder(w).Encode(map[string]any{"default_branch": fixture.defaultBranch})
+			case subpath == "/rules/branches/"+fixture.defaultBranch:
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{
+						"type": "required_status_checks",
+						"parameters": map[string]any{
+							"required_status_checks": []map[string]any{
+								{"context": fixture.requiredCheck},
+							},
+						},
+					},
+				})
+			case subpath == "/pulls":
+				if got := r.URL.Query().Get("base"); got != fixture.defaultBranch {
+					t.Errorf("%s pulls base = %q, want %q", repo, got, fixture.defaultBranch)
+				}
+				_ = json.NewEncoder(w).Encode([]any{pr})
+			case subpath == fmt.Sprintf("/pulls/%d", fixture.prNumber):
+				_ = json.NewEncoder(w).Encode(pr)
+			case subpath == "/commits/"+fixture.headSHA+"/check-runs":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"check_runs": []map[string]any{
+						{
+							"name":       fixture.requiredCheck,
+							"head_sha":   fixture.headSHA,
+							"status":     "completed",
+							"conclusion": "success",
+						},
+					},
+				})
+			case subpath == fmt.Sprintf("/pulls/%d/commits", fixture.prNumber):
+				_ = json.NewEncoder(w).Encode([]any{map[string]any{
+					"sha":       fixture.headSHA,
+					"author":    map[string]any{"id": dependabotID},
+					"committer": map[string]any{"id": webFlowID},
+					"commit": map[string]any{
+						"verification": map[string]any{"verified": true},
+						"message":      commitMessage,
+					},
+				}})
+			case subpath == fmt.Sprintf("/pulls/%d/merge-async", fixture.prNumber) && r.Method == http.MethodPut:
+				*merged = append(*merged, repo)
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "merged"})
+			default:
+				t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+				http.NotFound(w, r)
+			}
+		}))
+	}
+
+	t.Run("multiple repositories resolve distinct default branches and isolate required checks", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var merged []string
+			server := makeServer(t, map[string]repoFixture{
+				"example-org/repo-a": {
+					defaultBranch: "main",
+					requiredCheck: "build",
+					prNumber:      10,
+					headSHA:       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				},
+				"example-org/repo-b": {
+					defaultBranch: "master",
+					requiredCheck: "test",
+					prNumber:      20,
+					headSHA:       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				},
+			}, &merged)
+			defer server.Close()
+
+			var out bytes.Buffer
+			cfg := config{
+				token:                "test-token",
+				repositories:         []string{"example-org/repo-a", "example-org/repo-b"},
+				resolveDefaultBranch: true,
+				policy: mergePolicy{
+					checkMode:          checkModeRequired,
+					mergeMethod:        "squash",
+					allowedUpdateTypes: []string{"version-update:semver-patch"},
+				},
+			}
+
+			if err := runRepositories(t.Context(), server.URL, server.Client(), cfg, &out); err != nil {
+				t.Fatalf("runRepositories() unexpected error: %v", err)
+			}
+			wantMerged := []string{"example-org/repo-a", "example-org/repo-b"}
+			if !slices.Equal(merged, wantMerged) {
+				t.Errorf("merged = %v, want %v", merged, wantMerged)
+			}
+			if !strings.Contains(out.String(), "example-org/repo-a PR #10: merged") {
+				t.Errorf("stdout = %q, want repo-a prefixed line", out.String())
+			}
+			if !strings.Contains(out.String(), "example-org/repo-b PR #20: merged") {
+				t.Errorf("stdout = %q, want repo-b prefixed line", out.String())
+			}
+		})
+	})
+
+	t.Run("single explicit repository resolves default branch without log prefix", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var merged []string
+			server := makeServer(t, map[string]repoFixture{
+				"example-org/only-repo": {
+					defaultBranch: "trunk",
+					requiredCheck: "ci",
+					prNumber:      5,
+					headSHA:       "cccccccccccccccccccccccccccccccccccccccc",
+				},
+			}, &merged)
+			defer server.Close()
+
+			var out bytes.Buffer
+			cfg := config{
+				token:                "test-token",
+				repositories:         []string{"example-org/only-repo"},
+				resolveDefaultBranch: true,
+				policy: mergePolicy{
+					checkMode:          checkModeRequired,
+					mergeMethod:        "squash",
+					allowedUpdateTypes: []string{"version-update:semver-patch"},
+				},
+			}
+
+			if err := runRepositories(t.Context(), server.URL, server.Client(), cfg, &out); err != nil {
+				t.Fatalf("runRepositories() unexpected error: %v", err)
+			}
+			if !strings.HasPrefix(out.String(), "PR #5: merged ") {
+				t.Errorf("stdout = %q, want unprefixed single-repo output", out.String())
+			}
+		})
+	})
+
+	t.Run("continues to remaining repositories after a failure", func(t *testing.T) {
+		t.Parallel()
+
+		synctest.Test(t, func(t *testing.T) {
+			var merged []string
+			server := makeServer(t, map[string]repoFixture{
+				"example-org/repo-a": {statusCode: http.StatusNotFound},
+				"example-org/repo-b": {
+					defaultBranch: "main",
+					requiredCheck: "test",
+					prNumber:      2,
+					headSHA:       "dddddddddddddddddddddddddddddddddddddddd",
+				},
+			}, &merged)
+			defer server.Close()
+
+			var out bytes.Buffer
+			cfg := config{
+				token:                "test-token",
+				repositories:         []string{"example-org/repo-a", "example-org/repo-b"},
+				resolveDefaultBranch: true,
+				policy: mergePolicy{
+					checkMode:          checkModeRequired,
+					mergeMethod:        "squash",
+					allowedUpdateTypes: []string{"version-update:semver-patch"},
+				},
+			}
+
+			err := runRepositories(t.Context(), server.URL, server.Client(), cfg, &out)
+			if err == nil {
+				t.Fatal("runRepositories() error = nil, want error from repo-a")
+			}
+			if !strings.Contains(err.Error(), "repository example-org/repo-a") {
+				t.Errorf("runRepositories() error = %q, want repo-a context", err.Error())
+			}
+			if !slices.Equal(merged, []string{"example-org/repo-b"}) {
+				t.Errorf("merged = %v, want [example-org/repo-b]", merged)
+			}
+		})
+	})
+
+	t.Run("stops cleanly when context is already canceled", func(t *testing.T) {
+		t.Parallel()
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		var out bytes.Buffer
+		cfg := config{
+			token:        "test-token",
+			repositories: []string{"example-org/repo-a"},
+		}
+		err := runRepositories(ctx, "http://127.0.0.1:0", http.DefaultClient, cfg, &out)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("runRepositories() error = %v, want context.Canceled", err)
 		}
 	})
 }

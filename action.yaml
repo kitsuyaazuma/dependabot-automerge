@@ -27,6 +27,11 @@ inputs:
   allowed-update-types:
     description: Update types to merge (major, minor, or patch). Separate values with spaces or newlines.
     required: true
+  repositories:
+    description: >-
+      Target repositories in owner/repository format. Separate values with spaces
+      or newlines. Omit to target the current repository.
+    required: false
 
 runs:
   using: composite
@@ -45,6 +50,7 @@ runs:
         DEPENDABOT_AUTOMERGE_MERGE_METHOD: ${{ inputs.merge-method }}
         DEPENDABOT_AUTOMERGE_ALLOWED_GROUPS: ${{ inputs.allowed-groups }}
         DEPENDABOT_AUTOMERGE_ALLOWED_UPDATE_TYPES: ${{ inputs.allowed-update-types }}
+        DEPENDABOT_AUTOMERGE_REPOSITORIES: ${{ inputs.repositories }}
         GH_TOKEN: ${{ inputs.token }}
         GOWORK: "off"
       run: go run ./cmd/dependabot-automerge

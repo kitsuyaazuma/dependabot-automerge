@@ -125,6 +125,19 @@ func list[T any](ctx context.Context, api *githubAPI, path string, query url.Val
 	}
 }
 
+func (api *githubAPI) defaultBranch(ctx context.Context) (string, error) {
+	var repo struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := api.get(ctx, "", nil, &repo); err != nil {
+		return "", err
+	}
+	if repo.DefaultBranch == "" {
+		return "", errors.New("github response missing repository default branch")
+	}
+	return repo.DefaultBranch, nil
+}
+
 func (api *githubAPI) checkRuns(ctx context.Context, headSHA string) ([]checkRun, error) {
 	path := "/commits/" + url.PathEscape(headSHA) + "/check-runs"
 	params := url.Values{
